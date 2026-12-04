@@ -4,6 +4,7 @@
     <div class="nav-lenker">
         <a href="{% url 'profil:om_meg' %}"{% if side == "om_meg" %} aria-current="page"{% endif %}>Om meg</a>
         <a href="{% url 'profil:prosjekter' %}"{% if side == "prosjekter" %} aria-current="page"{% endif %}>Prosjekter</a>
+        {% if vis_dokumenter %}<a href="{% url 'profil:dokumenter' %}"{% if side == "dokumenter" %} aria-current="page"{% endif %}>Dokumenter</a>{% endif %}
         <a href="{% url 'profil:kontakt' %}"{% if side == "kontakt" %} aria-current="page"{% endif %}>Kontakt</a>
     </div>
 </nav>

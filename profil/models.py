@@ -1,14 +1,26 @@
 import hashlib
+import uuid
 from io import BytesIO
 from pathlib import Path
 
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import models, transaction
+from django.db.models.functions import Lower
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
+from django.utils import timezone
 from PIL import Image, ImageOps
+
+from .dokumentfiler import (
+    FILTYPER,
+    dokument_filnavn,
+    gjenkjenn_filtype,
+    privat_lager,
+    storrelse_tekst,
+    valider_dokumentfil,
+)
 
 
 class Profil(models.Model):
@@ -524,3 +536,130 @@ def slett_forsidebildefiler(sender, instance, **kwargs):
     """Fjern original og utsnitt når bildet slettes, så media-mappen ikke fylles opp."""
     filer = [instance.bilde, instance.bilde_stor, instance.bilde_liten]
     _slett(instance.bilde.storage, [fil.name for fil in filer if fil])
+
+
+class Dokumentkategori(models.Model):
+    """En kategori du skriver selv, f.eks. «CV» eller «Attest». Store og små bokstaver regnes som like."""
+
+    navn = models.CharField(max_length=50)
+    rekkefolge = models.PositiveIntegerField("rekkefølge", default=0, help_text="Lavest tall vises først.")
+
+    # Dokumenter uten kategori vises under denne
+    ANNET = "Annet"
+
+    class Meta:
+        verbose_name = "dokumentkategori"
+        verbose_name_plural = "dokumentkategorier"
+        ordering = ["rekkefolge", "navn"]
+        constraints = [
+            models.UniqueConstraint(
+                Lower("navn"), name="unik_dokumentkategori_navn",
+                violation_error_message="Det finnes allerede en kategori med dette navnet.",
+            ),
+        ]
+
+    def __str__(self):
+        return self.navn
+
+    def clean(self):
+        self.navn = " ".join(self.navn.split())
+
+    @classmethod
+    def hent_eller_lag(cls, navn):
+        """Finner kategorien uansett store og små bokstaver, eller lager den etter de andre (men før «Annet»)."""
+        navn = " ".join(navn.split())
+        kategori = cls.objects.filter(navn__iexact=navn).first()
+        if kategori:
+            return kategori
+        storst = cls.objects.exclude(navn__iexact=cls.ANNET).aggregate(m=models.Max("rekkefolge"))["m"] or 0
+        return cls.objects.create(navn=navn, rekkefolge=storst + 10)
+
+
+class Dokument(models.Model):
+    """En fil (PDF eller bilde) med navn og beskrivelse. Se dokumentfiler.py for lagring og kontroll."""
+
+    class Synlighet(models.TextChoices):
+        OFFENTLIG = "offentlig", "Offentlig"
+        LENKE = "lenke", "Kun med lenke"
+        PRIVAT = "privat", "Privat"
+
+    tittel = models.CharField(max_length=100)
+    beskrivelse = models.TextField(blank=True)
+    fil = models.FileField(
+        upload_to=dokument_filnavn, storage=privat_lager, max_length=200, validators=[valider_dokumentfil],
+    )
+    kategori = models.ForeignKey(
+        Dokumentkategori, on_delete=models.SET_NULL, null=True, blank=True, related_name="dokumenter",
+    )
+    dato = models.DateField(null=True, blank=True, help_text="F.eks. datoen på attesten eller vitnemålet.")
+    synlighet = models.CharField(
+        max_length=10, choices=Synlighet, default=Synlighet.PRIVAT,
+        help_text="«Offentlig» vises for alle. «Kun med lenke» kan bare åpnes med den hemmelige lenken. "
+                  "«Privat» ser bare du.",
+    )
+    rekkefolge = models.PositiveIntegerField("rekkefølge", default=0, help_text="Lavest tall vises først.")
+
+    # Fylles ut automatisk når en fil lastes opp
+    filnavn = models.CharField("opprinnelig filnavn", max_length=255, blank=True, editable=False)
+    storrelse = models.PositiveBigIntegerField("størrelse", default=0, editable=False)
+    filtype = models.CharField(max_length=10, blank=True, editable=False)
+    lastet_opp = models.DateTimeField(default=timezone.now, editable=False)
+    # Hemmelig del av delingslenken. Byttes ut med «Ny lenke», så gamle lenker slutter å virke.
+    token = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+
+    class Meta:
+        verbose_name = "dokument"
+        verbose_name_plural = "dokumenter"
+        ordering = ["rekkefolge", "-dato", "tittel"]
+
+    def __str__(self):
+        return self.tittel
+
+    # ---- Til malene --------------------------------------------------------------
+
+    @property
+    def filtype_navn(self):
+        return FILTYPER[self.filtype].navn if self.filtype in FILTYPER else "Fil"
+
+    @property
+    def innholdstype(self):
+        return FILTYPER[self.filtype].innholdstype if self.filtype in FILTYPER else "application/octet-stream"
+
+    @property
+    def storrelse_tekst(self):
+        return storrelse_tekst(self.storrelse)
+
+    @property
+    def pent_filnavn(self):
+        """Navnet filen får når den lastes ned: tittelen og riktig endelse."""
+        tillatt = "".join(tegn if tegn.isprintable() and tegn not in '\\/:*?"<>|' else " " for tegn in self.tittel)
+        endelse = FILTYPER[self.filtype].endelser[0] if self.filtype in FILTYPER else ""
+        return f"{' '.join(tillatt.split()) or 'dokument'}{endelse}"
+
+    def ny_lenke(self):
+        self.token = uuid.uuid4()
+        self.save(update_fields=["token"])
+
+    # ---- Lagring -----------------------------------------------------------------
+
+    def save(self, *args, **kwargs):
+        gammel = Dokument.objects.filter(pk=self.pk).values_list("fil", flat=True).first() if self.pk else None
+        if self.fil and not self.fil._committed:
+            self.filnavn = Path(self.fil.name).name[:255]
+            self.storrelse = self.fil.size
+            self.filtype = gjenkjenn_filtype(self.fil) or ""
+            self.lastet_opp = timezone.now()
+        super().save(*args, **kwargs)
+        if gammel and gammel != self.fil.name:
+            _slett_etter_lagring(self.fil.storage, gammel)
+
+
+def _slett_etter_lagring(lager, navn):
+    """Slett filen først når endringen er lagret, så den ikke forsvinner hvis lagringen feiler."""
+    transaction.on_commit(lambda: lager.delete(navn))
+
+
+@receiver(post_delete, sender=Dokument)
+def slett_dokumentfil(sender, instance, **kwargs):
+    if instance.fil:
+        _slett_etter_lagring(instance.fil.storage, instance.fil.name)

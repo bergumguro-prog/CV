@@ -170,6 +170,12 @@ ELEVENLABS_MODEL = os.environ.get("ELEVENLABS_MODEL", "eleven_v4")
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
+# Dokumenter (attester, vitnemål o.l.) ligger utenfor MEDIA_ROOT, fordi webserveren deler ut
+# alt under /media/ til alle. De sendes bare ut gjennom Django, som sjekker synligheten.
+# Mappen må IKKE legges inn under «Static files» på PythonAnywhere.
+PRIVATE_MEDIA_ROOT = Path(os.environ.get("DJANGO_PRIVATE_MEDIA_ROOT") or BASE_DIR / "privat_media")
+DOKUMENT_MAKS_STORRELSE = 10 * 1024 * 1024  # 10 MB
+
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 

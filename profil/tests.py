@@ -1,13 +1,18 @@
+import os
 import shutil
 import tempfile
 from datetime import date
 from io import BytesIO, StringIO
 
+from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
+from .dokumentfiler import valider_dokumentfil
 from .models import (
+    Dokument,
+    Dokumentkategori,
     Egenskap,
     Erfaring,
     ErfaringEgenskap,
@@ -852,3 +857,384 @@ class StortProfilbildeTester(ForsidebildeOppsett):
         self.assertNotContains(response, "profilbilde-knapp")
         self.assertNotContains(response, "profilbilde-dialog")
         self.assertNotContains(response, "forside.js")
+
+
+# ---- Dokumenter ---------------------------------------------------------------------
+
+PDF = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n"
+
+
+def lag_pdf(navn="cv.pdf", innhold=PDF):
+    return SimpleUploadedFile(navn, innhold, content_type="application/pdf")
+
+
+class DokumentOppsett(TestCase):
+    """Felles oppsett: dokumentene havner i en midlertidig privat mappe."""
+
+    def setUp(self):
+        from django.contrib.auth.models import User
+
+        self.privat = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.privat)
+        innstillinger = override_settings(PRIVATE_MEDIA_ROOT=self.privat)
+        innstillinger.enable()
+        self.addCleanup(innstillinger.disable)
+        self.admin = User.objects.create_superuser("guro", "guro@example.com", "passord")
+        self.vanlig = User.objects.create_user("ola", "ola@example.com", "passord")
+
+    def nytt_dokument(self, **felt):
+        felt.setdefault("tittel", "Vitnemål")
+        felt.setdefault("fil", lag_pdf())
+        dokument = Dokument(**felt)
+        dokument.full_clean()
+        dokument.save()
+        return dokument
+
+    def finnes(self, dokument):
+        return os.path.exists(os.path.join(self.privat, dokument.fil.name))
+
+    def skjema_data(self, **felt):
+        return {"tittel": "Attest", "kategori_navn": "", "beskrivelse": "", "dato": "", "synlighet": "offentlig",
+                "rekkefolge": "0", **felt}
+
+
+class DokumentfilTester(DokumentOppsett):
+    def feil(self, fil):
+        with self.assertRaises(ValidationError) as feil:
+            valider_dokumentfil(fil)
+        return " ".join(feil.exception.messages)
+
+    def test_tillatte_filtyper(self):
+        for fil in [lag_pdf(), lag_bilde(20, 20, "bilde.png"), lag_bilde(20, 20, "bilde.JPG", "JPEG"),
+                    lag_bilde(20, 20, "bilde.jpeg", "JPEG"), lag_bilde(20, 20, "bilde.webp", "WEBP")]:
+            with self.subTest(fil=fil.name):
+                valider_dokumentfil(fil)
+
+    def test_avviser_farlige_filtyper(self):
+        for navn, innhold in [("side.html", b"<html><script>alert(1)</script></html>"),
+                              ("tegning.svg", b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+                              ("program.exe", b"MZ\x90\x00"), ("skript.js", b"alert(1)"), ("uten_endelse", PDF)]:
+            with self.subTest(navn=navn):
+                self.assertIn("er ikke tillatt", self.feil(SimpleUploadedFile(navn, innhold)))
+
+    def test_html_forkledd_som_pdf_avvises(self):
+        fil = SimpleUploadedFile("cv.pdf", b"<html><script>alert(1)</script></html>", content_type="application/pdf")
+        self.assertIn("stemmer ikke med filendelsen .pdf", self.feil(fil))
+
+    def test_feil_type_bak_bildeendelse_avvises(self):
+        self.assertIn("stemmer ikke", self.feil(SimpleUploadedFile("bilde.png", PDF)))
+        self.assertIn("stemmer ikke", self.feil(lag_bilde(20, 20, "bilde.jpg", "PNG")))
+
+    def test_skadet_bilde_avvises(self):
+        hel = lag_bilde(200, 200, "bilde.png").read()
+        self.assertIn("skadet", self.feil(SimpleUploadedFile("bilde.png", hel[:60])))
+
+    def test_storrelsesgrense(self):
+        with override_settings(DOKUMENT_MAKS_STORRELSE=len(PDF)):
+            valider_dokumentfil(lag_pdf())
+        with override_settings(DOKUMENT_MAKS_STORRELSE=len(PDF) - 1):
+            self.assertIn("for stor", self.feil(lag_pdf()))
+        self.assertIn("tom", self.feil(SimpleUploadedFile("tom.pdf", b"")))
+
+    def test_lagres_privat_med_tilfeldig_navn(self):
+        dokument = self.nytt_dokument(tittel="Hemmelig attest", fil=lag_pdf("Min attest.pdf"))
+        self.assertTrue(self.finnes(dokument))
+        self.assertRegex(dokument.fil.name, r"^dokumenter/[0-9a-f]{32}\.pdf$")
+        self.assertEqual((dokument.filnavn, dokument.storrelse, dokument.filtype), ("Min attest.pdf", len(PDF), "pdf"))
+        self.assertIsNotNone(dokument.lastet_opp)
+        with self.assertRaises(ValueError):
+            dokument.fil.url  # ingen /media/-adresse
+
+    def test_privat_mappe_ligger_utenfor_media(self):
+        from cv import settings as innstillinger
+
+        privat, media = innstillinger.PRIVATE_MEDIA_ROOT.resolve(), innstillinger.MEDIA_ROOT.resolve()
+        self.assertFalse(privat.is_relative_to(media))
+
+    def test_fil_slettes_med_dokumentet(self):
+        dokument = self.nytt_dokument()
+        with self.captureOnCommitCallbacks(execute=True):
+            dokument.delete()
+        self.assertFalse(self.finnes(dokument))
+
+    def test_gammel_fil_slettes_nar_den_byttes(self):
+        dokument = self.nytt_dokument()
+        gammel = dokument.fil.name
+        dokument.fil = lag_bilde(20, 20, "ny.png")
+        with self.captureOnCommitCallbacks(execute=True):
+            dokument.save()
+        self.assertFalse(os.path.exists(os.path.join(self.privat, gammel)))
+        self.assertTrue(self.finnes(dokument))
+        self.assertEqual((dokument.filtype, dokument.filnavn), ("png", "ny.png"))
+
+    def test_fil_beholdes_nar_bare_tittelen_endres(self):
+        dokument = self.nytt_dokument()
+        dokument.tittel = "Nytt navn"
+        with self.captureOnCommitCallbacks(execute=True):
+            dokument.full_clean()
+            dokument.save()
+        self.assertTrue(self.finnes(dokument))
+
+
+class DokumentTilgangTester(DokumentOppsett):
+    def setUp(self):
+        super().setUp()
+        self.offentlig = self.nytt_dokument(tittel="Offentlig CV", synlighet=Dokument.Synlighet.OFFENTLIG)
+        self.lenke = self.nytt_dokument(tittel="Attest med lenke", synlighet=Dokument.Synlighet.LENKE)
+        self.privat_dok = self.nytt_dokument(tittel="Privat vitnemål", synlighet=Dokument.Synlighet.PRIVAT)
+
+    def apne(self, dokument, **params):
+        return self.client.get(reverse("profil:dokument_fil", args=[dokument.pk]), params)
+
+    def apne_delt(self, token, **params):
+        return self.client.get(reverse("profil:delt_dokument", args=[token]), params)
+
+    def test_besokende(self):
+        self.assertEqual(self.apne(self.offentlig).status_code, 200)
+        self.assertEqual(self.apne(self.lenke).status_code, 404)
+        self.assertEqual(self.apne(self.privat_dok).status_code, 404)
+
+    def test_med_og_uten_hemmelig_lenke(self):
+        import uuid
+
+        self.assertEqual(self.apne_delt(self.lenke.token).status_code, 200)
+        self.assertEqual(self.apne_delt(uuid.uuid4()).status_code, 404)
+        self.assertEqual(self.apne_delt(self.privat_dok.token).status_code, 404)
+        self.assertEqual(self.client.get(f"/dokumenter/delt/{self.lenke.pk}/").status_code, 404)
+
+    def test_innlogget_uten_admin_ser_bare_offentlige(self):
+        self.client.force_login(self.vanlig)
+        self.assertEqual(self.apne(self.lenke).status_code, 404)
+        self.assertEqual(self.apne(self.privat_dok).status_code, 404)
+
+    def test_admin_ser_alle(self):
+        self.client.force_login(self.admin)
+        for dokument in [self.offentlig, self.lenke, self.privat_dok]:
+            with self.subTest(dokument=dokument.tittel):
+                self.assertEqual(self.apne(dokument).status_code, 200)
+                self.assertEqual(self.apne_delt(dokument.token).status_code, 200)
+
+    def test_skjult_fil_gir_404_ikke_403(self):
+        for response in [self.apne(self.privat_dok), self.apne(self.lenke), self.apne_delt(self.privat_dok.token),
+                         self.client.get(reverse("profil:dokument_fil", args=[9999]))]:
+            self.assertEqual(response.status_code, 404)
+
+    def test_manglende_fil_pa_disken_gir_404(self):
+        os.remove(os.path.join(self.privat, self.offentlig.fil.name))
+        self.assertEqual(self.apne(self.offentlig).status_code, 404)
+
+    def test_svarhoder(self):
+        response = self.apne(self.offentlig)
+        self.assertEqual(b"".join(response.streaming_content), PDF)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertEqual(response["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(response["Content-Disposition"], 'inline; filename="Offentlig CV.pdf"')
+
+        response = self.apne(self.offentlig, last_ned="1")
+        self.assertEqual(response["Content-Disposition"], 'attachment; filename="Offentlig CV.pdf"')
+
+        response = self.apne_delt(self.lenke.token)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertEqual(response["Referrer-Policy"], "no-referrer")
+
+    def test_bilde_far_riktig_type_og_norske_tegn_i_navnet(self):
+        bilde = self.nytt_dokument(tittel="Førerkort: klasse B", fil=lag_bilde(20, 20, "IMG_1.webp", "WEBP"),
+                                   synlighet=Dokument.Synlighet.OFFENTLIG)
+        response = self.apne(bilde)
+        self.assertEqual(response["Content-Type"], "image/webp")
+        self.assertIn("filename*=utf-8''F%C3%B8rerkort%20klasse%20B.webp", response["Content-Disposition"])
+
+    def test_ny_lenke_gjor_den_gamle_ugyldig(self):
+        gammel = self.lenke.token
+        self.client.force_login(self.admin)
+        response = self.client.post(reverse("profil:ny_lenke", args=[self.lenke.pk]))
+        self.assertRedirects(response, reverse("profil:dokumenter") + f"#dokument-{self.lenke.pk}")
+        self.lenke.refresh_from_db()
+        self.assertNotEqual(self.lenke.token, gammel)
+        self.client.logout()
+        self.assertEqual(self.apne_delt(gammel).status_code, 404)
+        self.assertEqual(self.apne_delt(self.lenke.token).status_code, 200)
+
+    def test_bare_admin_kan_lage_ny_lenke(self):
+        gammel = self.lenke.token
+        self.client.post(reverse("profil:ny_lenke", args=[self.lenke.pk]))
+        self.client.force_login(self.vanlig)
+        self.client.post(reverse("profil:ny_lenke", args=[self.lenke.pk]))
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(reverse("profil:ny_lenke", args=[self.lenke.pk])).status_code, 405)
+        self.lenke.refresh_from_db()
+        self.assertEqual(self.lenke.token, gammel)
+
+
+class DokumentsideTester(DokumentOppsett):
+    def test_besokende_ser_bare_offentlige(self):
+        self.nytt_dokument(tittel="Offentlig CV", synlighet="offentlig", beskrivelse="Oppdatert i høst.")
+        self.nytt_dokument(tittel="Attest med lenke", synlighet="lenke")
+        self.nytt_dokument(tittel="Privat vitnemål", synlighet="privat")
+        response = self.client.get(reverse("profil:dokumenter"))
+        self.assertContains(response, "Offentlig CV")
+        self.assertContains(response, "Oppdatert i høst.")
+        self.assertContains(response, "PDF · ")
+        self.assertNotContains(response, "Attest med lenke")
+        self.assertNotContains(response, "Privat vitnemål")
+        self.assertNotContains(response, "data-kopier")
+        self.assertNotContains(response, "Rediger")
+
+    def test_admin_ser_alle_med_merke_og_lenke(self):
+        lenke = self.nytt_dokument(tittel="Attest med lenke", synlighet="lenke")
+        self.nytt_dokument(tittel="Privat vitnemål", synlighet="privat")
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("profil:dokumenter"))
+        self.assertContains(response, "Privat vitnemål")
+        self.assertContains(response, "Kun med lenke")
+        self.assertContains(response, "data-kopier=", count=1)
+        self.assertContains(response, reverse("profil:delt_dokument", args=[lenke.token]))
+        self.assertContains(response, "+ Legg til")
+
+    def test_menylenken_skjules_uten_offentlige_dokumenter(self):
+        meny = 'href="/dokumenter/"'
+        self.nytt_dokument(synlighet="privat")
+        self.assertNotContains(self.client.get(reverse("profil:forside")), meny)
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(reverse("profil:forside")), meny)
+        self.client.logout()
+        self.nytt_dokument(synlighet="offentlig")
+        self.assertContains(self.client.get(reverse("profil:forside")), meny)
+
+    def test_bare_admin_kan_legge_til_og_redigere(self):
+        dokument = self.nytt_dokument()
+        for url in [reverse("profil:ny", args=["dokument"]), reverse("profil:rediger", args=["dokument", dokument.pk]),
+                    reverse("profil:ny", args=["dokumentkategori"])]:
+            with self.subTest(url=url):
+                self.client.logout()
+                self.assertEqual(self.client.get(url).status_code, 302)
+                self.client.post(url, self.skjema_data(fil=lag_pdf(), navn="Ny"))
+                self.client.force_login(self.vanlig)
+                self.assertEqual(self.client.get(url).status_code, 302)
+        self.assertEqual(Dokument.objects.count(), 1)
+        self.assertFalse(Dokumentkategori.objects.filter(navn="Ny").exists())
+
+    def test_admin_laster_opp_via_skjemaet(self):
+        self.client.force_login(self.admin)
+        response = self.client.post(reverse("profil:ny", args=["dokument"]),
+                                    self.skjema_data(fil=lag_bilde(20, 20, "attest.jpg", "JPEG"), kategori_navn="Attest"))
+        self.assertRedirects(response, reverse("profil:dokumenter") + "#dokument")
+        dokument = Dokument.objects.get()
+        self.assertEqual((dokument.filtype, dokument.kategori.navn), ("jpg", "Attest"))
+
+    def test_skjemaet_viser_feilmelding(self):
+        self.client.force_login(self.admin)
+        response = self.client.post(reverse("profil:ny", args=["dokument"]),
+                                    self.skjema_data(fil=SimpleUploadedFile("cv.pdf", b"<html></html>")))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "stemmer ikke med filendelsen .pdf")
+        self.assertFalse(Dokument.objects.exists())
+
+    def test_redigering_uten_ny_fil_beholder_filen(self):
+        dokument = self.nytt_dokument()
+        self.client.force_login(self.admin)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(reverse("profil:rediger", args=["dokument", dokument.pk]), self.skjema_data(tittel="Nytt"))
+        dokument.refresh_from_db()
+        self.assertEqual(dokument.tittel, "Nytt")
+        self.assertTrue(self.finnes(dokument))
+
+    def test_sletting_via_siden_fjerner_filen(self):
+        dokument = self.nytt_dokument()
+        self.client.force_login(self.admin)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(reverse("profil:slett", args=["dokument", dokument.pk]))
+        self.assertFalse(Dokument.objects.exists())
+        self.assertFalse(self.finnes(dokument))
+
+
+class DokumentkategoriTester(DokumentOppsett):
+    def lagre(self, kategori_navn, **felt):
+        self.client.force_login(self.admin)
+        self.client.post(reverse("profil:ny", args=["dokument"]),
+                         self.skjema_data(fil=lag_pdf(), kategori_navn=kategori_navn, **felt))
+        return Dokument.objects.latest("pk")
+
+    def test_startkategoriene_finnes(self):
+        self.assertEqual(list(Dokumentkategori.objects.values_list("navn", flat=True)),
+                         ["CV", "Karakterutskrift", "Attest", "Sertifikat", "Annet"])
+
+    def test_ny_kategori_lages_nar_man_skriver_den(self):
+        dokument = self.lagre("  Kurs   og  bevis ")
+        self.assertEqual(dokument.kategori.navn, "Kurs og bevis")
+        # Nye kategorier havner etter de du har fra før, men foran «Annet»
+        self.assertEqual(list(Dokumentkategori.objects.values_list("navn", flat=True))[-2:], ["Kurs og bevis", "Annet"])
+
+    def test_store_og_sma_bokstaver_gir_samme_kategori(self):
+        antall = Dokumentkategori.objects.count()
+        self.assertEqual(self.lagre("cv").kategori.navn, "CV")
+        self.assertEqual(self.lagre(" CV ").kategori.navn, "CV")
+        self.assertEqual(Dokumentkategori.objects.count(), antall)
+
+    def test_skjemaet_foreslar_kategoriene(self):
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("profil:ny", args=["dokument"]))
+        self.assertContains(response, 'list="dokumentkategorier"')
+        self.assertContains(response, '<datalist id="dokumentkategorier">')
+        self.assertContains(response, '<option value="Karakterutskrift">')
+
+    def test_kategori_kan_ikke_lages_to_ganger(self):
+        self.client.force_login(self.admin)
+        response = self.client.post(reverse("profil:ny", args=["dokumentkategori"]), {"navn": "attest", "rekkefolge": "5"})
+        self.assertContains(response, "Det finnes allerede en kategori med dette navnet.")
+
+    def test_kategori_kan_endres_og_sorteres(self):
+        kategori = Dokumentkategori.objects.get(navn="Attest")
+        self.client.force_login(self.admin)
+        response = self.client.post(reverse("profil:rediger", args=["dokumentkategori", kategori.pk]),
+                                    {"navn": "Attester", "rekkefolge": "1"})
+        self.assertRedirects(response, reverse("profil:dokumenter") + "#dokumentkategori")
+        self.assertEqual(Dokumentkategori.objects.first().navn, "Attester")
+
+    def test_sletting_av_kategori_beholder_dokumentene(self):
+        dokument = self.lagre("Attest")
+        self.client.post(reverse("profil:slett", args=["dokumentkategori", dokument.kategori.pk]))
+        self.assertFalse(Dokumentkategori.objects.filter(navn="Attest").exists())
+        dokument.refresh_from_db()
+        self.assertIsNone(dokument.kategori)
+        self.assertTrue(self.finnes(dokument))
+
+        # Vises under «Annet»
+        self.client.logout()
+        response = self.client.get(reverse("profil:dokumenter"))
+        grupper = {g["navn"]: [d.tittel for d in g["dokumenter"]] for g in response.context["grupper"]}
+        self.assertEqual(grupper, {"Annet": ["Attest"]})
+
+    def test_uten_kategori_og_uten_annet(self):
+        Dokumentkategori.objects.filter(navn="Annet").delete()
+        self.nytt_dokument(tittel="Løst ark", synlighet="offentlig")
+        response = self.client.get(reverse("profil:dokumenter"))
+        self.assertEqual([g["navn"] for g in response.context["grupper"]], ["Annet"])
+
+    def test_tomme_kategorier_skjules_for_besokende(self):
+        self.lagre("Attest", tittel="Attest fra jobb")
+        self.lagre("CV", tittel="Privat CV", synlighet="privat")
+        self.client.logout()
+        response = self.client.get(reverse("profil:dokumenter"))
+        self.assertEqual([g["navn"] for g in response.context["grupper"]], ["Attest"])
+        self.assertNotContains(response, "Karakterutskrift")
+        self.assertNotContains(response, 'class="filter"')  # bare én kategori, ingenting å filtrere
+
+        # Du ser alle, så du kan endre og slette dem
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("profil:dokumenter"))
+        self.assertEqual([g["navn"] for g in response.context["grupper"]],
+                         ["CV", "Karakterutskrift", "Attest", "Sertifikat", "Annet"])
+
+    def test_gruppering_og_filter_folger_rekkefolgen(self):
+        self.lagre("Attest", tittel="A")
+        self.lagre("CV", tittel="B")
+        Dokumentkategori.objects.filter(navn="Attest").update(rekkefolge=1)
+        self.client.logout()
+        response = self.client.get(reverse("profil:dokumenter"))
+        self.assertEqual([g["navn"] for g in response.context["grupper"]], ["Attest", "CV"])
+        self.assertContains(response, 'class="filter"')
+
+        attest = Dokumentkategori.objects.get(navn="Attest")
+        response = self.client.get(reverse("profil:dokumenter"), {"kategori": attest.pk})
+        self.assertEqual([g["navn"] for g in response.context["grupper"]], ["Attest"])

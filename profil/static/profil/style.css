@@ -23,6 +23,8 @@
     --fare: #c4000f;
     --fare-fyll: #d70015;
     --fare-tone: rgba(215, 0, 21, 0.08);
+    --varsel: #9a4f00;                        /* «Kun med lenke» */
+    --varsel-tone: rgba(255, 149, 0, 0.14);
     --pa-fyll: #ffffff;                       /* tekst på fargede knapper */
     --toppfelt: rgba(245, 245, 247, 0.8);
     --bilde-kant: rgba(0, 0, 0, 0.06);
@@ -96,6 +98,8 @@
         --fare: #ff6961;
         --fare-fyll: #d70015;
         --fare-tone: rgba(255, 105, 97, 0.14);
+        --varsel: #ffb340;
+        --varsel-tone: rgba(255, 159, 10, 0.18);
         --toppfelt: rgba(0, 0, 0, 0.72);
         --bilde-kant: rgba(255, 255, 255, 0.12);
         --skygge: none;
@@ -277,6 +281,30 @@ nav a[aria-current="page"] {
     align-items: center;
     gap: var(--avstand-1);
     white-space: nowrap;
+}
+
+/* Smale mobiler: litt mindre luft mellom lenkene, så alle får plass på én linje */
+@media (max-width: 420px) {
+    .nav-lenker {
+        gap: 0;
+    }
+
+    .nav-lenker a {
+        padding-inline: 6px;
+    }
+}
+
+@media (max-width: 360px) {
+    nav {
+        gap: 0;
+        padding-inline: max(var(--avstand-1), env(safe-area-inset-left));
+    }
+
+    .nav-lenker a {
+        min-width: 0;
+        padding-inline: var(--avstand-1);
+        font-size: var(--tekst-fotnote);
+    }
 }
 
 /* «CV» til venstre fungerer som navnet på nettstedet */
@@ -467,6 +495,7 @@ main > h1 + .skjema {
     margin-top: 0;
 }
 
+.underseksjon h2,
 .underseksjon h3 {
     color: var(--dempet);
     font-size: var(--tekst-fotnote);
@@ -1749,6 +1778,191 @@ html:has(.profilbilde-dialog[open]) {
         animation-name: toning-ut;
         animation-duration: 150ms !important;
     }
+}
+
+/* =========================================================================
+   Dokumenter
+   ========================================================================= */
+
+.seksjon-knapper {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--avstand-2);
+}
+
+/* Filter etter kategori: små piller som kan rulles sidelengs på mobil */
+.filter {
+    display: flex;
+    gap: var(--avstand-2);
+    margin: 0 calc(var(--avstand-4) * -1) var(--avstand-4);
+    padding: var(--avstand-1) var(--avstand-4);
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.filter a {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--avstand-1);
+    min-height: var(--knapp-hoyde-liten);
+    padding: 0 var(--avstand-3);
+    border-radius: var(--runding-full);
+    background: var(--fyll);
+    color: var(--tekst);
+    font-size: var(--tekst-knapp-liten);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.filter a span {
+    color: var(--dempet);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+}
+
+.filter a:hover {
+    text-decoration: none;
+    filter: brightness(0.97);
+}
+
+.filter a[aria-current="page"] {
+    background: var(--aksent-fyll);
+    color: var(--pa-fyll);
+}
+
+.filter a[aria-current="page"] span {
+    color: inherit;
+    opacity: 0.8;
+}
+
+.dokument {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--avstand-2) var(--avstand-3);
+}
+
+.filikon {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 48px;
+    border-radius: var(--runding-liten);
+    background: var(--aksent-tone);
+    color: var(--aksent);
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+
+.filikon-pdf {
+    background: var(--fare-tone);
+    color: var(--fare);
+}
+
+.dokument-meta {
+    margin: var(--avstand-1) 0 0;
+    color: var(--dempet);
+    font-size: var(--tekst-under);
+    font-variant-numeric: tabular-nums;
+}
+
+.dokument-beskrivelse {
+    margin-top: var(--avstand-2);
+    font-size: var(--tekst-under);
+}
+
+.dokument-beskrivelse > :last-child {
+    margin-bottom: 0;
+}
+
+.dokument-beskrivelse > :first-child {
+    margin-top: 0;
+}
+
+.dokument-admin {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--avstand-1) var(--avstand-3);
+    margin-top: var(--avstand-2);
+}
+
+.dokument-admin form {
+    display: contents;
+}
+
+.synlighet {
+    padding: 2px var(--avstand-2);
+    border-radius: var(--runding-full);
+    background: var(--fyll);
+    color: var(--dempet);
+    font-size: var(--tekst-fotnote);
+    font-weight: 600;
+}
+
+.synlighet-offentlig {
+    background: var(--aksent-tone);
+    color: var(--aksent);
+}
+
+.synlighet-lenke {
+    background: var(--varsel-tone);
+    color: var(--varsel);
+}
+
+/* Knapp som ser ut som en lenke («Kopier lenke», «Ny lenke») */
+.tekstknapp {
+    min-height: var(--kontroll-hoyde-liten);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--aksent);
+    font: inherit;
+    font-size: var(--tekst-under);
+    cursor: pointer;
+}
+
+.tekstknapp:hover {
+    text-decoration: underline;
+}
+
+.dokument-knapper {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--avstand-2);
+}
+
+/* Smal skjerm: knappene flytter under teksten */
+@media (max-width: 480px) {
+    .dokument {
+        grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .dokument-knapper {
+        grid-column: 2;
+        justify-content: flex-start;
+    }
+}
+
+.dokument-hjelp {
+    margin-top: var(--avstand-5);
+}
+
+.tom-kategori {
+    margin: 0 0 0 var(--avstand-4);
+}
+
+/* Bare for skjermlesere */
+.skjult {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
 }
 
 /* =========================================================================
