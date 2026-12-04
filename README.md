@@ -57,6 +57,22 @@ Bildet må være minst 1200 × 675 piksler. Originalen lagres uendret, så du ka
 
 Profilbildet på forsiden kan klikkes for å se det større. En skarp utgave på 1200 px lages automatisk når profilbildet lagres.
 
+## Dokumenter
+
+På `/dokumenter/` kan du legge ut CV, karakterutskrifter, attester, sertifikater og lignende som PDF eller bilde.
+
+1. Logg inn og gå til **Dokumenter** i menyen. Trykk **+ Legg til**.
+2. Gi dokumentet en **tittel**, og velg en **kategori** fra forslagene eller skriv en ny. Nye kategorier lages automatisk, og store og små bokstaver regnes som like («cv» blir «CV»). La feltet stå tomt for å legge dokumentet under «Annet».
+3. Velg filen. Bare **PDF, PNG, JPG og WebP** på høyst **10 MB** godtas. Innholdet sjekkes, ikke bare filendelsen, så f.eks. en HTML-fil som er omdøpt til `.pdf` blir avvist.
+4. Velg **synlighet**:
+   - **Offentlig**: vises på siden for alle.
+   - **Kun med lenke**: vises ikke på siden, men kan åpnes av alle som har den hemmelige lenken. Trykk **Kopier lenke** for å dele den. **Ny lenke** lager en ny og gjør den gamle ugyldig.
+   - **Privat** (standard): bare du ser det.
+
+Kategoriene endrer du med **Rediger** ved siden av kategorinavnet, og **+ Ny kategori** lager en ny. **Rekkefølge** bestemmer rekkefølgen (lavest først). Sletter du en kategori, flyttes dokumentene i den til «Annet»; ingen dokumenter slettes. Kategorier uten offentlige dokumenter skjules for besøkende, og menypunktet «Dokumenter» skjules helt når ingen dokumenter er offentlige.
+
+Filene lagres med tilfeldige navn i mappen `privat_media/` (innstillingen `PRIVATE_MEDIA_ROOT`), **utenfor** `media/`. De sendes bare ut gjennom Django, som sjekker synligheten; alle andre får «Fant ikke siden» (404), så det ikke avsløres at filen finnes. Mappen er lagt i `.gitignore`. Når et dokument slettes eller filen byttes ut, slettes den gamle filen fra disken.
+
 ## Publisering på PythonAnywhere
 
 1. Lag en gratis konto på [pythonanywhere.com](https://www.pythonanywhere.com) og åpne en **Bash console**.
@@ -76,7 +92,7 @@ Profilbildet på forsiden kan klikkes for å se det større. En skarp utgave på
    python manage.py createsuperuser
    ```
 5. Under **Web**: lag en ny web-app med *Manual configuration*, sett *Virtualenv* til `~/CV/venv`, og la WSGI-filen peke på `cv.settings` i `~/CV`.
-6. Under **Static files**: koble `/static/` til `~/CV/staticfiles` og `/media/` til `~/CV/media`.
+6. Under **Static files**: koble `/static/` til `~/CV/staticfiles` og `/media/` til `~/CV/media`. Legg **ikke** inn `privat_media/` her: alt under «Static files» kan leses av alle, og da hjelper ikke synligheten på dokumentene.
 7. Skru på **Force HTTPS** og trykk **Reload**.
 
 ### Oppdatere siden senere
@@ -86,12 +102,15 @@ Etter å ha hentet nye endringer (f.eks. forsidebildene) kjører du dette i Bash
 ```bash
 cd ~/CV && source venv/bin/activate
 git pull
-python manage.py migrate          # nødvendig etter oppdateringer med nye modeller, som Forsidebilde
+mkdir -p ~/CV/privat_media        # mappen til dokumentene (trengs bare første gang)
+python manage.py migrate          # nødvendig etter oppdateringer med nye modeller, som Forsidebilde og Dokument
 python manage.py lag_forsidebilder   # lager utsnitt for forsidebildene og stor utgave av profilbildet der det mangler
 python manage.py collectstatic --noinput
 ```
 
 `collectstatic` må kjøres etter hver oppdatering. Den gir CSS- og JavaScript-filene innholdet sitt i filnavnet (f.eks. `style.3f9a2c1b.css`), så besøkende alltid får den nye utgaven i stedet for en gammel kopi fra nettleseren.
+
+Dokumentene havner i `~/CV/privat_media/`. Mappen må finnes og må ikke kobles til under **Static files**. Vil du ha den et annet sted, setter du `DJANGO_PRIVATE_MEDIA_ROOT` i `.env`; den må ligge utenfor `media/`. Ta med mappen når du tar sikkerhetskopi, siden den ikke ligger i git.
 
 Bildene du laster opp havner i `~/CV/media/`. Sjekk at `/media/` er koblet til `~/CV/media` under **Static files** (punkt 6), ellers vises ikke forsidebildene og profilbildet når `DJANGO_DEBUG=False`.
 
@@ -110,6 +129,7 @@ python manage.py test
 | `/` | Erfaring, utdanning og ferdigheter |
 | `/om-meg/` | Om meg-tekst |
 | `/prosjekter/` | Prosjekter |
+| `/dokumenter/` | Dokumenter (CV, attester o.l.), gruppert etter kategori |
 | `/kontakt/` | E-post, GitHub og LinkedIn |
 | `/logg-inn/` | Innlogging for å redigere |
 | `/admin/` | Djangos admin (avansert) |

@@ -1,0 +1,4 @@
+{% include "django/forms/widgets/input.html" %}
+<datalist id="{{ widget.liste_id }}">{% for forslag in widget.forslag %}
+    <option value="{{ forslag }}">{% endfor %}
+</datalist>

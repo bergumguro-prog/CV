@@ -1,14 +1,18 @@
 from dataclasses import dataclass, field
 
 from django import forms
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.forms import BaseInlineFormSet, inlineformset_factory, modelform_factory
 from django.forms.widgets import Script
 
+from .dokumentfiler import FILTYPER, GODTATT
 from .models import (
     MIN_BREDDE,
     UTSNITT_FORHOLD,
+    Dokument,
+    Dokumentkategori,
     Egenskap,
     Erfaring,
     ErfaringEgenskap,
@@ -143,6 +147,68 @@ class ForsidebildeSkjema(forms.ModelForm):
         return data
 
 
+class ForslagInput(forms.TextInput):
+    """Tekstfelt med forslag (<datalist>), men man kan også skrive noe nytt."""
+
+    template_name = "profil/widgets/forslag.html"
+
+    def __init__(self, forslag=(), liste_id="forslag", attrs=None):
+        super().__init__({"autocomplete": "off", **(attrs or {}), "list": liste_id})
+        self.forslag = list(forslag)
+        self.liste_id = liste_id
+
+    def get_context(self, name, value, attrs):
+        context = super().get_context(name, value, attrs)
+        context["widget"].update({"forslag": self.forslag, "liste_id": self.liste_id})
+        return context
+
+
+class DokumentSkjema(forms.ModelForm):
+    """Brukes både på «Rediger»-siden og i admin.
+
+    Kategorien skrives inn som tekst, og lages automatisk hvis den ikke finnes fra før
+    (som egenskapene i EgenskapForm). «cv» og «CV» blir samme kategori.
+    """
+
+    kategori_navn = forms.CharField(
+        label="Kategori", max_length=50, required=False,
+        help_text="Velg fra listen eller skriv en ny. La stå tom for «Annet».",
+    )
+
+    class Meta:
+        model = Dokument
+        fields = ["tittel", "fil", "beskrivelse", "dato", "synlighet", "rekkefolge"]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.order_fields(["tittel", "kategori_navn"])
+        self.fields["kategori_navn"].widget = ForslagInput(
+            Dokumentkategori.objects.values_list("navn", flat=True), liste_id="dokumentkategorier",
+        )
+        if self.instance.kategori:
+            self.fields["kategori_navn"].initial = self.instance.kategori.navn
+
+        if "fil" in self.fields:
+            # Vanlig filfelt: det innebygde viser en lenke til filen, men dokumenter har ingen offentlig adresse
+            self.fields["fil"].widget = forms.FileInput(attrs={"accept": GODTATT})
+            typer = ", ".join(t.navn for t in FILTYPER.values())
+            if self.instance.pk and self.instance.fil:
+                self.fields["fil"].help_text = (
+                    f"Nå: {self.instance.filnavn} ({self.instance.filtype_navn} · {self.instance.storrelse_tekst}). "
+                    "Velg en ny fil bare hvis du vil bytte den ut."
+                )
+            else:
+                self.fields["fil"].help_text = f"{typer}, høyst {settings.DOKUMENT_MAKS_STORRELSE // 1024 // 1024} MB."
+
+    def clean_kategori_navn(self):
+        return " ".join(self.cleaned_data["kategori_navn"].split())
+
+    def save(self, commit=True):
+        navn = self.cleaned_data["kategori_navn"]
+        self.instance.kategori = Dokumentkategori.hent_eller_lag(navn) if navn else None
+        return super().save(commit)
+
+
 FagFormSet = inlineformset_factory(
     Utdanning, Fag, fields=["emnekode", "navn", "beskrivelse"], extra=1, can_delete=True,
 )
@@ -202,4 +268,8 @@ TYPER = {
         "forsidebilde", Forsidebilde, ForsidebildeSkjema.Meta.fields, grunnskjema=ForsidebildeSkjema,
     ),
     "prosjekt": Type("prosjekt", Prosjekt, ["tittel", "dato", "beskrivelse", "lenke"], side="profil:prosjekter"),
+    "dokument": Type(
+        "dokument", Dokument, DokumentSkjema.Meta.fields, side="profil:dokumenter", grunnskjema=DokumentSkjema,
+    ),
+    "dokumentkategori": Type("dokumentkategori", Dokumentkategori, ["navn", "rekkefolge"], side="profil:dokumenter"),
 }

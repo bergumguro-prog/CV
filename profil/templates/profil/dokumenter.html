@@ -1,0 +1,91 @@
+{% extends "profil/base.html" %}
+
+{% block title %}Dokumenter{% endblock %}
+
+{% block content %}
+    <div class="seksjon-topp" id="dokument">
+        <h1>Dokumenter</h1>
+        {% if user.is_staff %}
+            <div class="seksjon-knapper">
+                <a class="knapp liten sekundar" href="{% url 'profil:ny' 'dokumentkategori' %}">+ Ny kategori</a>
+                <a class="knapp liten" href="{% url 'profil:ny' 'dokument' %}">+ Legg til</a>
+            </div>
+        {% endif %}
+    </div>
+
+    {% if filter %}
+        <div class="filter" role="navigation" aria-label="Vis kategori">
+            <a href="{% url 'profil:dokumenter' %}"{% if not valgt %} aria-current="page"{% endif %}>Alle <span>{{ antall }}</span></a>
+            {% for gruppe in filter %}
+                <a href="?kategori={{ gruppe.nokkel }}"{% if valgt == gruppe.nokkel %} aria-current="page"{% endif %}>{{ gruppe.navn }} <span>{{ gruppe.dokumenter|length }}</span></a>
+            {% endfor %}
+        </div>
+    {% endif %}
+
+    <div id="dokumentkategori">
+    {% for gruppe in grupper %}
+        <div class="underseksjon" id="kategori-{{ gruppe.nokkel }}">
+            <h2>{{ gruppe.navn }}</h2>
+            {% if user.is_staff and gruppe.kategori %}
+                <a class="rediger" href="{% url 'profil:rediger' 'dokumentkategori' gruppe.kategori.pk %}">Rediger</a>
+            {% endif %}
+        </div>
+        {% for dokument in gruppe.dokumenter %}
+            <article class="punkt dokument" id="dokument-{{ dokument.pk }}">
+                <span class="filikon filikon-{{ dokument.filtype|default:'fil' }}" aria-hidden="true">{{ dokument.filtype_navn }}</span>
+                <div class="dokument-tekst">
+                    <h3>{{ dokument.tittel }}</h3>
+                    <p class="dokument-meta">
+                        {{ dokument.filtype_navn }} · {{ dokument.storrelse_tekst }}{% if dokument.dato %} · <time datetime="{{ dokument.dato|date:'Y-m-d' }}">{{ dokument.dato|date:"j. F Y" }}</time>{% endif %}
+                    </p>
+                    {% if dokument.beskrivelse %}<div class="dokument-beskrivelse">{{ dokument.beskrivelse|linebreaks }}</div>{% endif %}
+                    {% if user.is_staff %}
+                        <div class="dokument-admin">
+                            <span class="synlighet synlighet-{{ dokument.synlighet }}">{{ dokument.get_synlighet_display }}</span>
+                            {% if dokument.synlighet == "lenke" %}
+                                <button type="button" class="tekstknapp" data-kopier="{{ request.scheme }}://{{ request.get_host }}{% url 'profil:delt_dokument' dokument.token %}">Kopier lenke</button>
+                                <form method="post" action="{% url 'profil:ny_lenke' dokument.pk %}"
+                                      onsubmit="return confirm('Lage en ny lenke? Den gamle lenken slutter å virke.')">
+                                    {% csrf_token %}
+                                    <button type="submit" class="tekstknapp">Ny lenke</button>
+                                </form>
+                            {% endif %}
+                            <a class="rediger" href="{% url 'profil:rediger' 'dokument' dokument.pk %}">Rediger</a>
+                        </div>
+                    {% endif %}
+                </div>
+                <div class="dokument-knapper">
+                    <a class="knapp liten sekundar" href="{% url 'profil:dokument_fil' dokument.pk %}" target="_blank" rel="noopener">Åpne<span class="skjult"> {{ dokument.tittel }}</span></a>
+                    <a class="knapp liten sekundar" href="{% url 'profil:dokument_fil' dokument.pk %}?last_ned=1">Last ned<span class="skjult"> {{ dokument.tittel }}</span></a>
+                </div>
+            </article>
+        {% empty %}
+            <p class="hjelp tom-kategori">Ingen dokumenter i denne kategorien. Slett den under «Rediger» hvis du ikke trenger den.</p>
+        {% endfor %}
+    {% empty %}
+        <p>Ingen dokumenter ennå.</p>
+    {% endfor %}
+    </div>
+
+    {% if user.is_staff %}
+        <p class="hjelp dokument-hjelp">Bare dokumenter merket «Offentlig» vises for besøkende. Kategorier uten synlige dokumenter skjules for dem.</p>
+        <p class="status skjult" role="status" aria-live="polite"></p>
+        <script>
+            // «Kopier lenke»: legger den hemmelige lenken på utklippstavlen
+            const status = document.querySelector(".status");
+            document.querySelectorAll("[data-kopier]").forEach((knapp) => {
+                knapp.addEventListener("click", async () => {
+                    try {
+                        await navigator.clipboard.writeText(knapp.dataset.kopier);
+                    } catch {
+                        window.prompt("Kopier lenken:", knapp.dataset.kopier);
+                        return;
+                    }
+                    knapp.textContent = "Kopiert!";
+                    status.textContent = "Lenken er kopiert.";
+                    setTimeout(() => { knapp.textContent = "Kopier lenke"; }, 2000);
+                });
+            });
+        </script>
+    {% endif %}
+{% endblock %}
